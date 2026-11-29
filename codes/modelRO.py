@@ -111,7 +111,7 @@ def model_RO(data_household,data_meteo,ret):
                  Puissance_batterie_consommee[t] + Puissance_PV_consommee[t]
                  )
 
-        prob += (data_meteo["gti_wm2"].iloc[t] * rho_PV * S == 
+        prob += (data_meteo["gti_wm2"].iloc[t] * rho_PV * S /1000== 
                  Puissance_PV_vente[t] + Puissance_PV_consommee[t] + Puissance_PV_chargee[t]
                  )
 
@@ -149,6 +149,8 @@ def model_RO(data_household,data_meteo,ret):
 
     return SOC_np, puissance_reseau_charge_np, puissance_reseau_consommee_np, puissance_batterie_vente_np, puissance_batterie_consommee_np, puissance_PV_vente_np, puissance_PV_consommee_np, puissance_PV_chargee_np
 
+
+
 def afficher_resultats(data_household, results):
     """Affiche les résultats du modèle RO sur les dates de data_household."""
     import matplotlib.pyplot as plt
@@ -165,7 +167,7 @@ def afficher_resultats(data_household, results):
     dates = data_household.index
     horizon = len(dates)
 
-    fig, axes = plt.subplots(3, 1, figsize=(14, 10), sharex=True)
+    fig, axes = plt.subplots(4, 1, figsize=(14, 13), sharex=True)
 
     axes[0].plot(dates, SOC_np[:horizon], label="SOC batterie", color="tab:blue")
     axes[0].axhline(0.1 * Capacite_batterie, color="gray", linestyle="--", label="SOC minimum")
@@ -192,6 +194,13 @@ def afficher_resultats(data_household, results):
     axes[2].set_title("Flux photovoltaïque")
     axes[2].legend(ncol=2)
     axes[2].grid(True, alpha=0.3)
+
+    axes[3].plot(dates, data_household["total_load_kw"].iloc[:horizon], label="Consommation totale", color="tab:red")
+    axes[3].set_ylabel("Puissance (kW)")
+    axes[3].set_xlabel("Date")
+    axes[3].set_title("Consommation totale")
+    axes[3].legend()
+    axes[3].grid(True, alpha=0.3)
 
     fig.autofmt_xdate()
     plt.tight_layout()

@@ -1,7 +1,20 @@
 from pulp import * 
 import pandas as pd
-from codes.params import *
 import numpy as np
+
+
+
+
+"""Paramètres du modèle d'optimisation
+"""
+
+
+rho_PV = 0.2  # Rendement de conversion PV (kWc -> kW)
+S = 10  # Surface de panneaux PV (m²)
+
+Puissance_max_de_charge_et_decharge = 5  # Puissance maximale de charge et décharge de la batterie (kW)
+Capacite_batterie = 50  # Capacité de la batterie (kWh)
+
 
 
 def prix_HP_HC(data):
@@ -10,7 +23,7 @@ def prix_HP_HC(data):
     data.loc[data.index.hour.isin(range(0, 7)), 'prix'] = 0.15  # Heures creuses (00:00 - 07:00)
     data.loc[data.index.hour.isin(range(7, 23)), 'prix'] = 0.20  # Heures pleines (07:00 - 23:00)
     data.loc[data.index.hour.isin(range(23, 24)), 'prix'] = 0.15  # Heures creuses (23:00 - 24:00)
-    data['prix_vente']=0,15
+    data['prix_vente']=0.15
     return data
 
 def pulp_to_np(variable_dict,indices):
@@ -19,8 +32,8 @@ def pulp_to_np(variable_dict,indices):
 
 def model_RO(data_household,data_meteo,ret):
 
-
-    solver = HiGHS_CMD(msg=0)  #choix du solveur HiGHS pour la résolution du problème d'optimisation
+    data_household = prix_HP_HC(data_household)
+    solver = HiGHS(msg=False)  # Interface Python intégrée à PuLP
     prob = LpProblem("Microgrid_Optimization", LpMinimize)
 
     #Ajout des variables de décision pour chaque pas de temps
@@ -76,7 +89,7 @@ def model_RO(data_household,data_meteo,ret):
     Z=prob.add_variable_dict("Z",
                               range(Horizon),
                               lowBound=0,
-                              category=LpBinary)
+                              cat=LpBinary)
 
     SOC = prob.add_variable_dict("SOC", 
                                  range(Horizon),
@@ -135,18 +148,68 @@ def model_RO(data_household,data_meteo,ret):
     SOC_np = pulp_to_np(SOC, range(Horizon))      
 
     return SOC_np, puissance_reseau_charge_np, puissance_reseau_consommee_np, puissance_batterie_vente_np, puissance_batterie_consommee_np, puissance_PV_vente_np, puissance_PV_consommee_np, puissance_PV_chargee_np
-    
-    
+
+def afficher_resultats(data_household, results):
+    """Affiche les résultats du modèle RO sur les dates de data_household."""
+    import matplotlib.pyplot as plt
+
+    (SOC_np,
+     puissance_reseau_charge_np,
+     puissance_reseau_consommee_np,
+     puissance_batterie_vente_np,
+     puissance_batterie_consommee_np,
+     puissance_PV_vente_np,
+     puissance_PV_consommee_np,
+     puissance_PV_chargee_np) = results
+
+    dates = data_household.index
+    horizon = len(dates)
+
+    fig, axes = plt.subplots(3, 1, figsize=(14, 10), sharex=True)
+
+    axes[0].plot(dates, SOC_np[:horizon], label="SOC batterie", color="tab:blue")
+    axes[0].axhline(0.1 * Capacite_batterie, color="gray", linestyle="--", label="SOC minimum")
+    axes[0].axhline(0.9 * Capacite_batterie, color="gray", linestyle="--", label="SOC maximum")
+    axes[0].set_ylabel("Énergie (kWh)")
+    axes[0].set_title("État de charge de la batterie")
+    axes[0].legend()
+    axes[0].grid(True, alpha=0.3)
+
+    axes[1].plot(dates, puissance_reseau_charge_np[:horizon], label="Charge batterie depuis réseau")
+    axes[1].plot(dates, puissance_reseau_consommee_np[:horizon], label="Consommation réseau")
+    axes[1].plot(dates, puissance_batterie_consommee_np[:horizon], label="Batterie consommée")
+    axes[1].plot(dates, puissance_batterie_vente_np[:horizon], label="Batterie vendue")
+    axes[1].set_ylabel("Puissance (kW)")
+    axes[1].set_title("Flux réseau et batterie")
+    axes[1].legend(ncol=2)
+    axes[1].grid(True, alpha=0.3)
+
+    axes[2].plot(dates, puissance_PV_consommee_np[:horizon], label="PV consommé")
+    axes[2].plot(dates, puissance_PV_chargee_np[:horizon], label="PV chargé dans batterie")
+    axes[2].plot(dates, puissance_PV_vente_np[:horizon], label="PV vendu")
+    axes[2].set_ylabel("Puissance (kW)")
+    axes[2].set_xlabel("Date")
+    axes[2].set_title("Flux photovoltaïque")
+    axes[2].legend(ncol=2)
+    axes[2].grid(True, alpha=0.3)
+
+    fig.autofmt_xdate()
+    plt.tight_layout()
+    plt.show()
+
+    return fig, axes
 
 
-    
 
 
 
 
 
 
-    
+
+
+
+
 
 
 

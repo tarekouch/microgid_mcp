@@ -124,14 +124,14 @@ def model_RO(data_household,data_meteo,ret):
 
         # Contraintes de l'état de charge (SOC) de la batterie
         if t == 0:
-            prob += (SOC[t] == 0.2 * Capacite_batterie + 
-                     ((Puissance_reseau_charge[t] + Puissance_PV_chargee[t])- 
-                      (Puissance_batterie_consommee[t] + Puissance_batterie_consommee[t])) * 0.25
+            prob += (SOC[t] == 0.2 * Capacite_batterie +
+                     ((Puissance_reseau_charge[t] + Puissance_PV_chargee[t])-
+                      (Puissance_batterie_consommee[t] + Puissance_batterie_consommee[t])) * 1.0
                      )
         else:
             prob += (SOC[t] == SOC[t-1] + 
                      ((Puissance_reseau_charge[t] + Puissance_PV_chargee[t])- 
-                    (Puissance_batterie_consommee[t] + Puissance_batterie_consommee[t])) * 0.25
+                    (Puissance_batterie_consommee[t] + Puissance_batterie_consommee[t])) * 1.0
                     )
     
     #Résolution du problème d'optimisation

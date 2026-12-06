@@ -36,7 +36,7 @@ def load_data_household(data="../data/raw/household_data_15min_singleindex.csv",
     print("=== COUVERTURE PAR MAISON ===")
     for col in df_loads.columns:
         valid = df_loads[col].dropna()
-        print(f"{col:18s} : {len(valid):6d} pas ({len(valid)/96:5.1f} jours) | {valid.index.min()} -> {valid.index.max()}")
+        print(f"{col:18s} : {len(valid):6d} pas 15 min ({len(valid)/96:5.1f} jours) | {valid.index.min()} -> {valid.index.max()}")
 
     # 4. Extraction de tous les pas de temps où toutes les maisons sont synchronisées (pas de NaN)
     trio_cols = [
@@ -45,8 +45,14 @@ def load_data_household(data="../data/raw/household_data_15min_singleindex.csv",
     df_trio = pd.concat([df_loads, df_pvs], axis=1)[trio_cols].dropna()
     df_trio["total_load_kw"] = df_trio[["house_1_load_kw","house_2_load_kw","house_3_load_kw", "house_4_load_kw","house_5_load_kw", "house_6_load_kw"]].sum(axis=1)
 
+    # Agrégation horaire : moyenne des charges sur les quatre pas de 15 minutes
+    hourly_cols = ["house_1_load_kw","house_2_load_kw","house_3_load_kw", "house_4_load_kw","house_5_load_kw", "house_6_load_kw","total_load_kw"]
+    hourly_counts = df_trio[hourly_cols].resample("1h").count()
+    df_trio = df_trio[hourly_cols].resample("1h").mean()
+    df_trio = df_trio.where(hourly_counts >= 4).dropna()
+
     print(f"\n===  COMPLET (Maisons 1,2,3, 4,5, 6 synchronisées) ===")
-    print(f"Durée commune : {len(df_trio)} pas ({len(df_trio)/96:.1f} jours) | {df_trio.index.min()} -> {df_trio.index.max()}")
+    print(f"Durée commune : {len(df_trio)} pas horaires ({len(df_trio)/24:.1f} jours) | {df_trio.index.min()} -> {df_trio.index.max()}")
 
     df_trio.to_csv(path_processed)
 

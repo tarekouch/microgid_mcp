@@ -12,7 +12,6 @@ def load_data_meteo(filepath="../data/raw/open-meteo-48.82N2.29E43m-2.csv") -> p
     df["time"] = pd.to_datetime(df["time"])
     df = df.set_index("time")
     df = df.rename(columns={"global_tilted_irradiance_instant (W/m²)": "gti_wm2", "temperature_2m (°C)": "temp_c", "weather_code (wmo code)": "wmo_code"})
-    df = df.resample("15min").asfreq()
     df[["gti_wm2", "temp_c"]] = df[["gti_wm2", "temp_c"]].interpolate(method="time")
     df["gti_wm2"] = df["gti_wm2"].clip(lower=0.0)
     df["wmo_code"] = df["wmo_code"].ffill()

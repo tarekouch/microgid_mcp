@@ -5,6 +5,7 @@ import pandas as pd
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error,r2_score
 import xgboost as xgb
+from pvlib.solarposition import get_solarposition
 
 
 def load_data_meteo(filepath="../data/raw/open-meteo-48.82N2.29E43m-2.csv") -> pd.DataFrame:
@@ -43,10 +44,22 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
     # 1. Encodage cyclique de l'heure et du jour de l'année
     hour_float = df.index.hour + df.index.minute / 60.0
     day_of_year = df.index.dayofyear
+    
+
+    times = pd.DatetimeIndex(df.index)
+    if times.tz is None:
+        times = times.tz_localize("UTC")
+
+    elevation = get_solarposition(
+        times,
+        latitude=48.82,
+        longitude=2.29,
+    )["apparent_elevation"]
+
+    X["is_daytime"] = (elevation.to_numpy() > 0).astype(int)
 
     X["sin_hour"] = np.sin(2 * np.pi * hour_float / 24.0)
     X["cos_hour"] = np.cos(2 * np.pi * hour_float / 24.0)
-    X["is_daytime"] = ((hour_float >= 6) & (hour_float <= 18)).astype(int)
     X["sin_doy"] = np.sin(2 * np.pi * day_of_year / 365.25)
     X["cos_doy"] = np.cos(2 * np.pi * day_of_year / 365.25)
 

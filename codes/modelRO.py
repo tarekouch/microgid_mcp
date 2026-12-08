@@ -1,19 +1,7 @@
 from pulp import * 
 import pandas as pd
 import numpy as np
-
-
-
-
-"""Paramètres du modèle d'optimisation
-"""
-
-
-rho_PV = 0.2  # Rendement de conversion PV (kWc -> kW)
-S = 10  # Surface de panneaux PV (m²)
-
-Puissance_max_de_charge_et_decharge = 5  # Puissance maximale de charge et décharge de la batterie (kW)
-Capacite_batterie = 50  # Capacité de la batterie (kWh)
+from codes.params import rho_PV, S, Puissance_max_de_charge_et_decharge, Capacite_batterie
 
 
 
@@ -30,7 +18,7 @@ def pulp_to_np(variable_dict,indices):
     """Convertit un dictionnaire de variables Pulp en un tableau NumPy."""
     return np.array([variable_dict[i].varValue for i in indices])
 
-def model_RO(data_household,data_meteo,ret):
+def model_RO(data_household,data_meteo,SOC_initial=0.2*Capacite_batterie):
 
     data_household = prix_HP_HC(data_household)
     solver = HiGHS(msg=False)  # Interface Python intégrée à PuLP
@@ -99,40 +87,45 @@ def model_RO(data_household,data_meteo,ret):
 
     
     #Ajout de la fonction objectif (minimisation du coût total d'achat d'électricité)
-    prob += lpSum(data_household['prix'].iloc[t] * (Puissance_reseau_charge[t] +Puissance_reseau_consommee[t]) +
-                   data_household['prix_vente'].iloc[t] * (Puissance_PV_vente[t] + Puissance_batterie_vente[t])
-                   for t in range(Horizon)) 
-
+    prob += lpSum(
+        data_household['prix'].iloc[t] *
+        (Puissance_reseau_charge[t] + Puissance_reseau_consommee[t])
+        - data_household['prix_vente'].iloc[t] *
+        (Puissance_PV_vente[t] + Puissance_batterie_vente[t])
+        for t in range(Horizon)
+    )
+    production_solaire = data_meteo["gti_wm2"]* rho_PV * S / 1000
 
     for t in range(Horizon):
-        #Contraintes d'équilibre énergétique pour chaque pas de temps
-        prob += (data_household["total_load_kw"].iloc[t] == 
+        # Équilibre de la charge sur une heure
+        prob += (data_household["total_load_kw"].iloc[t] ==
                  Puissance_reseau_consommee[t] +
                  Puissance_batterie_consommee[t] + Puissance_PV_consommee[t]
                  )
 
-        prob += (data_meteo["gti_wm2"].iloc[t] * rho_PV * S /1000== 
+        # Production PV disponible sur une heure
+        prob += (production_solaire.iloc[t] ==
                  Puissance_PV_vente[t] + Puissance_PV_consommee[t] + Puissance_PV_chargee[t]
                  )
 
-        #Charge et decharge de la batterie ne peuvent pas se produire simultanément
-        prob += (Puissance_reseau_charge[t] + Puissance_PV_chargee[t] <= 
-                 Puissance_max_de_charge_et_decharge*Z[t])
-        
-        prob += (Puissance_batterie_consommee[t] + Puissance_batterie_consommee[t] <= 
-                         Puissance_max_de_charge_et_decharge*(1-Z[t]))
+        # Charge ou décharge de batterie, jamais simultanée
+        prob += (Puissance_reseau_charge[t] + Puissance_PV_chargee[t] <=
+                 Puissance_max_de_charge_et_decharge * Z[t])
 
-        # Contraintes de l'état de charge (SOC) de la batterie
+        prob += (Puissance_batterie_consommee[t] + Puissance_batterie_vente[t] <=
+                 Puissance_max_de_charge_et_decharge * (1 - Z[t]))
+
+        # État de charge sur un pas horaire
         if t == 0:
-            prob += (SOC[t] == 0.2 * Capacite_batterie +
-                     ((Puissance_reseau_charge[t] + Puissance_PV_chargee[t])-
-                      (Puissance_batterie_consommee[t] + Puissance_batterie_consommee[t])) * 1.0
+            prob += (SOC[t] == SOC_initial +
+                     (Puissance_reseau_charge[t] + Puissance_PV_chargee[t] -
+                      Puissance_batterie_consommee[t] - Puissance_batterie_vente[t])
                      )
         else:
-            prob += (SOC[t] == SOC[t-1] + 
-                     ((Puissance_reseau_charge[t] + Puissance_PV_chargee[t])- 
-                    (Puissance_batterie_consommee[t] + Puissance_batterie_consommee[t])) * 1.0
-                    )
+            prob += (SOC[t] == SOC[t-1] +
+                     (Puissance_reseau_charge[t] + Puissance_PV_chargee[t] -
+                      Puissance_batterie_consommee[t] - Puissance_batterie_vente[t])
+                     )
     
     #Résolution du problème d'optimisation
     prob.solve(solver)
@@ -145,15 +138,20 @@ def model_RO(data_household,data_meteo,ret):
     puissance_PV_vente_np = pulp_to_np(Puissance_PV_vente, range(Horizon))
     puissance_PV_consommee_np = pulp_to_np(Puissance_PV_consommee, range(Horizon))
     puissance_PV_chargee_np = pulp_to_np(Puissance_PV_chargee, range(Horizon))
-    SOC_np = pulp_to_np(SOC, range(Horizon))      
+    SOC_np = pulp_to_np(SOC, range(Horizon))
+    production_solaire_np = production_solaire.to_numpy()     
 
-    return SOC_np, puissance_reseau_charge_np, puissance_reseau_consommee_np, puissance_batterie_vente_np, puissance_batterie_consommee_np, puissance_PV_vente_np, puissance_PV_consommee_np, puissance_PV_chargee_np
+    return (SOC_np, puissance_reseau_charge_np, puissance_reseau_consommee_np,
+             puissance_batterie_vente_np, puissance_batterie_consommee_np, 
+             puissance_PV_vente_np, puissance_PV_consommee_np, puissance_PV_chargee_np,
+             production_solaire_np)
 
 
 
 def afficher_resultats(data_household, results):
-    """Affiche les résultats du modèle RO sur les dates de data_household."""
-    import matplotlib.pyplot as plt
+    """Affiche les résultats du modèle RO avec Plotly sur les dates de data_household."""
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
 
     (SOC_np,
      puissance_reseau_charge_np,
@@ -162,65 +160,148 @@ def afficher_resultats(data_household, results):
      puissance_batterie_consommee_np,
      puissance_PV_vente_np,
      puissance_PV_consommee_np,
-     puissance_PV_chargee_np) = results
+     puissance_PV_chargee_np,production_solaire_np) = results
+    
+
+    production_PV_reelle = (
+    data_household["gti_reel_wm2"].to_numpy()
+    * rho_PV
+    * S
+    / 1000
+)
 
     dates = data_household.index
     horizon = len(dates)
 
-    fig, axes = plt.subplots(4, 1, figsize=(14, 13), sharex=True)
+    fig = make_subplots(
+        rows=4,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.06,
+        subplot_titles=(
+            "État de charge de la batterie",
+            "Flux réseau et batterie",
+            "Flux photovoltaïque",
+            "Consommation totale",
+        ),
+    )
 
-    axes[0].plot(dates, SOC_np[:horizon], label="SOC batterie", color="tab:blue")
-    axes[0].axhline(0.1 * Capacite_batterie, color="gray", linestyle="--", label="SOC minimum")
-    axes[0].axhline(0.9 * Capacite_batterie, color="gray", linestyle="--", label="SOC maximum")
-    axes[0].set_ylabel("Énergie (kWh)")
-    axes[0].set_title("État de charge de la batterie")
-    axes[0].legend()
-    axes[0].grid(True, alpha=0.3)
-
-    axes[1].plot(dates, puissance_reseau_charge_np[:horizon], label="Charge batterie depuis réseau")
-    axes[1].plot(dates, puissance_reseau_consommee_np[:horizon], label="Consommation réseau")
-    axes[1].plot(dates, puissance_batterie_consommee_np[:horizon], label="Batterie consommée")
-    axes[1].plot(dates, puissance_batterie_vente_np[:horizon], label="Batterie vendue")
-    axes[1].set_ylabel("Puissance (kW)")
-    axes[1].set_title("Flux réseau et batterie")
-    axes[1].legend(ncol=2)
-    axes[1].grid(True, alpha=0.3)
-
-    axes[2].plot(dates, puissance_PV_consommee_np[:horizon], label="PV consommé")
-    axes[2].plot(dates, puissance_PV_chargee_np[:horizon], label="PV chargé dans batterie")
-    axes[2].plot(dates, puissance_PV_vente_np[:horizon], label="PV vendu")
-    axes[2].set_ylabel("Puissance (kW)")
-    axes[2].set_xlabel("Date")
-    axes[2].set_title("Flux photovoltaïque")
-    axes[2].legend(ncol=2)
-    axes[2].grid(True, alpha=0.3)
-
-    axes[3].plot(dates, data_household["total_load_kw"].iloc[:horizon], label="Consommation totale", color="tab:red")
-    axes[3].set_ylabel("Puissance (kW)")
-    axes[3].set_xlabel("Date")
-    axes[3].set_title("Consommation totale")
-    axes[3].legend()
-    axes[3].grid(True, alpha=0.3)
-
-    fig.autofmt_xdate()
-    plt.tight_layout()
-    plt.show()
-
-    return fig, axes
+    fig.add_trace(go.Scatter(x=dates,
+                            y=SOC_np[:horizon],
+                            mode="lines",
+                            name="SOC batterie"),
+                            row=1, col=1)
+    fig.add_hline(y=0.1 * Capacite_batterie,
+                    line_dash="dash",
+                    line_color="gray",
+                    annotation_text="SOC minimum",
+                    row=1, col=1)
+    fig.add_hline(y=0.9 * Capacite_batterie, 
+                  line_dash="dash", 
+                  line_color="gray", 
+                  annotation_text="SOC maximum", 
+                  row=1, col=1)
 
 
 
 
+    fig.add_trace(go.Scatter(x=dates, 
+                            y=puissance_reseau_charge_np[:horizon], 
+                            mode="lines",
+                            line_shape="hv", 
+                            name="Charge batterie depuis réseau"),
+                            row=2, col=1)
+    fig.add_trace(go.Scatter(x=dates, 
+                             y=puissance_reseau_consommee_np[:horizon], 
+                             mode="lines",line_shape="hv", name="Consommation réseau"), 
+                             row=2, col=1)
+    fig.add_trace(go.Scatter(x=dates, 
+                             y=puissance_batterie_consommee_np[:horizon], 
+                             mode="lines",line_shape="hv", 
+                             name="Batterie consommée"), 
+                             row=2, col=1)
+    fig.add_trace(go.Scatter(x=dates, 
+                             y=puissance_batterie_vente_np[:horizon], 
+                             mode="lines",line_shape="hv", 
+                             name="Batterie vendue"), 
+                             row=2, col=1)
 
 
 
 
+    fig.add_trace(go.Scatter(x=dates, 
+                             y=puissance_PV_consommee_np[:horizon], 
+                             mode="lines",line_shape="hv", 
+                             stackgroup="PV",
+                             name="PV consommé"), 
+                             row=3, col=1)
+    fig.add_trace(go.Scatter(x=dates, 
+                             y=puissance_PV_chargee_np[:horizon], 
+                             mode="lines",line_shape="hv", 
+                             stackgroup="PV",
+                             name="PV chargé dans batterie"),
+                             row=3, col=1)
+    fig.add_trace(go.Scatter(x=dates, 
+                             y=puissance_PV_vente_np[:horizon], 
+                             mode="lines",line_shape="hv",
+                             stackgroup="PV", 
+                             name="PV vendu"), 
+                             row=3, col=1)
+    fig.add_trace(go.Scatter(x=dates, 
+                             y=puissance_PV_consommee_np[:horizon] + puissance_PV_chargee_np[:horizon] + puissance_PV_vente_np[:horizon],
+                             mode="lines",line_shape="hv",
+                             name="Production PV totale",
+                             line=dict(color="red")),
+                             row=3, col=1)
+    fig.add_trace(go.Scatter(x=dates, 
+                                 y=production_PV_reelle[:horizon],
+                                 mode="lines",line_shape="hv",
+                                 name="Production PV totale prise directement",
+                                 line=dict(color="green")),
+                                 row=3, col=1)
 
 
 
+    fig.add_trace(go.Scatter(x=dates, 
+                                 y=puissance_batterie_consommee_np[:horizon], 
+                                 mode="lines",line_shape="hv",
+                                 stackgroup="consommation", 
+                                 name="Consommation batterie"), 
+                                 row=4, col=1)
+    fig.add_trace(go.Scatter(x=dates, 
+                                     y=puissance_PV_consommee_np[:horizon], 
+                                     mode="lines",line_shape="hv",
+                                     stackgroup="consommation", 
+                                     name="Consommation PV"), 
+                                     row=4, col=1)
+    fig.add_trace(go.Scatter(x=dates, 
+                                     y=puissance_reseau_consommee_np[:horizon], 
+                                     mode="lines",line_shape="hv",
+                                     stackgroup="consommation", 
+                                     name="Consommation réseau"), 
+                                     row=4, col=1)
+    fig.add_trace(go.Scatter(x=dates, 
+                             y=data_household["total_load_kw"].iloc[:horizon],
+                             line_shape="hv", mode="lines", 
+                             name="Consommation totale", 
+                             line=dict(color="red")),
+                             row=4, col=1)
+    
+    
 
+    fig.update_yaxes(title_text="Énergie (kWh)", row=1, col=1)
+    fig.update_yaxes(title_text="Puissance (kW)", row=2, col=1)
+    fig.update_yaxes(title_text="Puissance (kW)", row=3, col=1)
+    fig.update_yaxes(title_text="Puissance (kW)", row=4, col=1)
+    fig.update_xaxes(title_text="Date", row=4, col=1)
 
+    fig.update_layout(
+        height=900,
+        width=1000,
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        hovermode="x unified",
+    )
 
-
+    return fig
 
 

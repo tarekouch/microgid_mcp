@@ -12,11 +12,16 @@ def load_data_meteo(filepath="../data/raw/open-meteo-48.82N2.29E43m-2.csv") -> p
     df["time"] = pd.to_datetime(df["time"])
     df = df.set_index("time")
     df = df.rename(columns={"global_tilted_irradiance_instant (W/m²)": "gti_wm2", "temperature_2m (°C)": "temp_c", "weather_code (wmo code)": "wmo_code"})
-    df[["gti_wm2", "temp_c"]] = df[["gti_wm2", "temp_c"]].interpolate(method="time")
-    df["gti_wm2"] = df["gti_wm2"].clip(lower=0.0)
-    df["wmo_code"] = df["wmo_code"].ffill()
-    print("===  DATASET METEO ===\n",df.head(20))
+    df = df.resample("1h").mean(numeric_only=True)
+    df["gti_wm2"] = df["gti_wm2"].interpolate(method="time").clip(lower=0.0)
+    df["temp_c"] = df["temp_c"].interpolate(method="time")
+
+    if "wmo_code" in df.columns:
+        df["wmo_code"] = df["wmo_code"].ffill().bfill()
+
+    print("===  DATASET METEO HORAIRE ===\n", df.head(3), "\n", df.tail(3))
     return df
+
 
 def map_wmo_to_regime(wmo_series: pd.Series) -> pd.Series:
     """Regroupe les codes WMO Open-Meteo en 5 régimes de ciel (1=clair -> 5=pluie)."""
@@ -31,7 +36,7 @@ def map_wmo_to_regime(wmo_series: pd.Series) -> pd.Series:
 
 
 def build_features(df: pd.DataFrame) -> pd.DataFrame:
-    """Construit les variables explicatives connues à l'instant t ."""
+    """Construit les variables explicatives pour des données météo horaires."""
     X = pd.DataFrame(index=df.index)
 
     # 1. Encodage cyclique de l'heure et du jour de l'année
@@ -43,29 +48,29 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
     X["sin_doy"] = np.sin(2 * np.pi * day_of_year / 365.25)
     X["cos_doy"] = np.cos(2 * np.pi * day_of_year / 365.25)
 
-    # 2. Lags passés de l'irradiance GTI
-    for lag in [1, 2, 4, 8, 96, 192]:
+    # 2. Lags horaires passés de l'irradiance GTI
+    for lag in [1, 2, 4, 8, 24, 48]:
         X[f"gti_lag_{lag}"] = df["gti_wm2"].shift(lag)
 
-    # 3. Dynamique récente
-    X["gti_diff_1h"] = X["gti_lag_1"] - X["gti_lag_1"].shift(4)
-    X["gti_roll_mean_1h"] = X["gti_lag_1"].rolling(4).mean()
-    X["gti_roll_mean_3h"] = X["gti_lag_1"].rolling(12).mean()
-    X["gti_roll_max_24h"] = X["gti_lag_1"].rolling(96).max()
+    # 3. Dynamique récente, en observations horaires
+    X["gti_diff_1h"] = X["gti_lag_1"] - X["gti_lag_1"].shift(1)
+    X["gti_roll_mean_1h"] = X["gti_lag_1"].rolling(1).mean()
+    X["gti_roll_mean_3h"] = X["gti_lag_1"].rolling(3).mean()
+    X["gti_roll_max_24h"] = X["gti_lag_1"].rolling(24).max()
 
     # 4. Régime météo passé/présent
-    if "weather_code" in df.columns:
-        regime = map_wmo_to_regime(df["weather_code"])
+    wmo_column = "weather_code" if "weather_code" in df.columns else "wmo_code"
+    if wmo_column in df.columns:
+        regime = map_wmo_to_regime(df[wmo_column])
         X["sky_regime_t"] = regime
         X["sky_regime_lag_4"] = regime.shift(4)
 
-    print(X.columns)
-    X=X.dropna()
+    X = X.dropna()
     return X
 
 
 def train_forecaster(df_train: pd.DataFrame,
-                    horizon: int = 96,
+                    horizon: int = 24,
                     n_estimators: int = 150,
                     max_depth: int = 18,
                     ) -> dict:
@@ -93,12 +98,12 @@ def train_forecaster(df_train: pd.DataFrame,
     }
 
 
-def predict_gti(bundle: dict, df_history: pd.DataFrame) -> np.ndarray:
-    """Prédit les `horizon` prochains pas d'irradiance GTI (en W/m²) à partir de l'historique récent."""
+def predict_gti(bundle: dict, df_history: pd.DataFrame) -> float:
+    """Prédit GTI à l'heure suivante à partir d'un historique horaire."""
     X = build_features(df_history)
     x_last = X[bundle["feature_cols"]].iloc[[-1]]
     gti_pred = bundle["model"].predict(x_last)[0]
-    return np.clip(gti_pred, 0.0, None)
+    return float(np.clip(gti_pred, 0.0, None))
 
 
 def evaluate_forecaster(bundle: dict, df_test: pd.DataFrame) -> dict[str, float]:

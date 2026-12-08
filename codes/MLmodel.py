@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error,r2_score
+import xgboost as xgb
 
 
 def load_data_meteo(filepath="../data/raw/open-meteo-48.82N2.29E43m-2.csv") -> pd.DataFrame:
@@ -45,6 +46,7 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
 
     X["sin_hour"] = np.sin(2 * np.pi * hour_float / 24.0)
     X["cos_hour"] = np.cos(2 * np.pi * hour_float / 24.0)
+    X["is_daytime"] = ((hour_float >= 6) & (hour_float <= 18)).astype(int)
     X["sin_doy"] = np.sin(2 * np.pi * day_of_year / 365.25)
     X["cos_doy"] = np.cos(2 * np.pi * day_of_year / 365.25)
 
@@ -131,6 +133,74 @@ def save_forecaster(bundle: dict, filepath = "models/solar_rf.joblib") -> None:
 
 def load_forecaster(filepath= "models/solar_rf.joblib") -> dict:
     """Recharge le dictionnaire modèle depuis le disque."""
+    return joblib.load(filepath)
+
+
+def train_forecaster_xgb(df_train: pd.DataFrame,
+                         horizon: int = 24,
+                         n_estimators: int = 300,
+                         max_depth: int = 6,
+                         learning_rate: float = 0.05,
+                         ) -> dict:
+    """Entraîne XGBoost pour prévoir le GTI avec les caractéristiques horaires."""
+    X = build_features(df_train)
+    Y = df_train.loc[X.index, "gti_wm2"]
+
+    valid_mask = X.notna().all(axis=1) & Y.notna()
+    model = xgb.XGBRegressor(
+        objective="reg:squarederror",
+        n_estimators=n_estimators,
+        max_depth=max_depth,
+        learning_rate=learning_rate,
+        n_jobs=-1,
+        random_state=42,
+    )
+    model.fit(X.loc[valid_mask], Y.loc[valid_mask])
+
+    return {
+        "model": model,
+        "horizon": horizon,
+        "feature_cols": X.columns.tolist(),
+    }
+
+
+def predict_gti_xgb(bundle: dict, df_history: pd.DataFrame) -> float:
+    """Prédit le GTI du prochain pas horaire avec le modèle XGBoost."""
+    X = build_features(df_history)
+    x_last = X[bundle["feature_cols"]].iloc[[-1]]
+    gti_pred = bundle["model"].predict(x_last)[0]
+    return float(np.clip(gti_pred, 0.0, None))
+
+
+def evaluate_forecaster_xgb(bundle: dict, df_test: pd.DataFrame) -> dict[str, float]:
+    """Évalue XGBoost avec RMSE, MAE et R²."""
+    X = build_features(df_test)
+    Y = df_test.loc[X.index, "gti_wm2"]
+
+    valid_mask = X.notna().all(axis=1) & Y.notna()
+    Y_pred = np.clip(
+        bundle["model"].predict(X.loc[valid_mask, bundle["feature_cols"]]),
+        0.0,
+        None,
+    )
+
+    return {
+        "rmse_wm2": float(root_mean_squared_error(Y.loc[valid_mask], Y_pred)),
+        "mae_wm2": float(mean_absolute_error(Y.loc[valid_mask], Y_pred)),
+        "r2": float(r2_score(Y.loc[valid_mask], Y_pred)),
+    }
+
+
+def save_forecaster_xgb(bundle: dict, filepath="models/solar_xgb.joblib") -> None:
+    """Sauvegarde le bundle XGBoost sur disque."""
+    path = Path(filepath)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(bundle, path, compress=3)
+    print(f"Modèle XGBoost sauvegardé dans : {path} ({path.stat().st_size / 1e6:.1f} Mo)")
+
+
+def load_forecaster_xgb(filepath="models/solar_xgb.joblib") -> dict:
+    """Recharge le bundle XGBoost depuis le disque."""
     return joblib.load(filepath)
 
 
